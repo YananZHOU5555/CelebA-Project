@@ -1,0 +1,38 @@
+# PyTorch model files
+*.pth
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environment
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+
+# Data files
+data/
+
+# Image files - 排除所有图片
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+
+# Compressed files
+*.7z
+*.zip
+*.tar.gz
+
+# Backup files
+*.backup
+
+# System files
+.DS_Store

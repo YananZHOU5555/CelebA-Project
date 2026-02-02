@@ -1,0 +1,152 @@
+# test_fairg_only.py - 单独测试 FairG 算法
+
+import torch
+import numpy as np
+from datetime import datetime
+
+from HYPERPARAMETERS import HYPERPARAMETERS, DEVICE, SEED, MALICIOUS_CLIENTS
+from data import (
+    X_train_tensor, y_train_tensor, sex_train_tensor,
+    test_loader, train_df, test_df, NUM_CLIENTS,
+    create_client_data_dict
+)
+from function import compute_reweighing_weights, assign_sample_weights_to_clients
+from run_table import CelebAResNet, CelebAClient
+from FedAvg import Server as FedAvgServer
+from FairG import FairG
+
+print("\n" + "="*70)
+print("🧪 FairG (FairGuard) 单独测试")
+print("="*70)
+print(f"开始时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+print(f"设备: {DEVICE}")
+print("="*70 + "\n")
+
+# ============================================================================
+# 1. 准备数据
+# ============================================================================
+print("📊 准备数据...")
+
+IID_ALPHA = 100.0
+client_data = create_client_data_dict(
+    X_train_tensor, y_train_tensor, sex_train_tensor,
+    NUM_CLIENTS, IID_ALPHA
+)
+print(f"✅ 客户端数据生成完成 (α={IID_ALPHA})")
+
+rw_weights = compute_reweighing_weights(train_df, "sex", "income")
+assign_sample_weights_to_clients(client_data, rw_weights, "sex", "income")
+print(f"✅ 重加权权重计算完成\n")
+
+# ============================================================================
+# 2. 初始化 FairG
+# ============================================================================
+print("🛡️  初始化 FairG 防御框架...")
+
+fairg = FairG(
+    R=HYPERPARAMETERS.get('R', 1000),
+    use_vae=False,  # ✅ 使用真实图像采样（VAE 效果不好）
+    X_train_tensor=X_train_tensor  # ✅ 传入训练数据
+)
+print(f"✅ FairG 初始化完成\n")
+
+# ============================================================================
+# 3. 初始化模型和客户端
+# ============================================================================
+print("🏗️  初始化模型和客户端...")
+
+global_model = CelebAResNet(num_classes=2).to(DEVICE)
+print(f"✅ 全局模型初始化完成")
+
+# 创建客户端（4 个恶意，测试 F Flip 攻击）
+clients = []
+for i in range(NUM_CLIENTS):
+    attack_form = 'attack_fair_2' if i < 4 else 'no_attack'  # 前 4 个恶意
+    
+    client = CelebAClient(
+        client_id=i,
+        data=client_data[i],
+        sensitive_features=client_data[i]["sensitive"],
+        batch_size=HYPERPARAMETERS['BATCH_SIZE'],
+        learning_rate=5e-3,
+        model_class=CelebAResNet,
+        attack_form=attack_form
+    )
+    clients.append(client)
+
+print(f"✅ {len(clients)} 个客户端创建完成")
+print(f"   恶意客户端: {MALICIOUS_CLIENTS}")
+print(f"   攻击方式: F Flip (attack_fair_2)\n")
+
+# ============================================================================
+# 4. 创建 FairG 服务器
+# ============================================================================
+print("🖥️  创建 FedAvg + FairG 服务器...")
+
+server = FedAvgServer(
+    global_model=global_model,
+    clients=clients,
+    algorithm='FedAvg_RW_FairG',
+    hyperparams=HYPERPARAMETERS,
+    fairg=fairg,
+    faircosg=None,
+    reweighing_weights=rw_weights
+)
+print(f"✅ FedAvg + FairG 服务器创建完成\n")
+
+# ============================================================================
+# 5. 训练循环
+# ============================================================================
+print("🚀 开始训练...")
+print("="*70)
+
+NUM_ROUNDS = 10
+results = []
+
+for round_idx in range(NUM_ROUNDS):
+    acc, eod, spd, _, faircosg_scores = server.run_round(
+        round_num=round_idx,
+        test_df=test_df,
+        y_test_values=None,
+        model_class=CelebAResNet
+    )
+    
+    results.append({
+        'round': round_idx + 1,
+        'ACC': acc,
+        'EOD': abs(eod),
+        'SPD': abs(spd)
+    })
+    
+    if (round_idx + 1) % 2 == 0:
+        print(f"Round {round_idx+1:2d}/{NUM_ROUNDS} | "
+              f"ACC: {acc:.4f} | AEOD: {abs(eod):.4f} | ASPD: {abs(spd):.4f}")
+
+print("="*70 + "\n")
+
+# ============================================================================
+# 6. 显示结果
+# ============================================================================
+print("📈 训练结果摘要")
+print("="*70)
+
+last_3_rounds = results[-3:]
+avg_acc = np.mean([r['ACC'] for r in last_3_rounds])
+avg_eod = np.mean([r['EOD'] for r in last_3_rounds])
+avg_spd = np.mean([r['SPD'] for r in last_3_rounds])
+
+print(f"\n最后 3 轮平均值:")
+print(f"  ACC:  {avg_acc:.4f} ({avg_acc*100:.2f}%)")
+print(f"  AEOD: {avg_eod:.4f}")
+print(f"  ASPD: {avg_spd:.4f}")
+
+print("\n所有轮次详细结果:")
+print(f"{'轮次':<6s} {'准确率':<10s} {'AEOD':<10s} {'ASPD':<10s}")
+print("-" * 40)
+for r in results:
+    print(f"{r['round']:<6d} {r['ACC']:<10.4f} {r['EOD']:<10.4f} {r['SPD']:<10.4f}")
+
+print("\n" + "="*70)
+print(f"✅ FairG 测试完成！")
+print(f"结束时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+print("="*70 + "\n")
